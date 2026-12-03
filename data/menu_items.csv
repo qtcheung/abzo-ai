@@ -1,0 +1,8 @@
+item_id,restaurant_id,item_name,category,price
+1,1,Margherita Pizza,Main,14.99
+2,1,Tiramisu,Dessert,7.50
+3,1,Garlic Bread,App,5.99
+4,2,Street Taco Trio,Main,11.25
+5,2,Churros,Dessert,6.00
+6,2,Chips & Guac,App,8.50
+7,3,Bun Bo Hue,Main,16.80

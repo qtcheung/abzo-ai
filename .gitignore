@@ -1,0 +1,12 @@
+
+.databricks
+.env
+config/google_quota.json
+__pycache__/
+*.pyc
+.DS_Store
+config/*
+.databricks/
+
+logs/
+menu_analytics/.user.yml

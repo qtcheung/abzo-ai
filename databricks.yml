@@ -1,0 +1,117 @@
+# This is a Declarative Automation Bundle definition for menu.
+# The Databricks extension requires databricks.yml configuration file.
+# See https://docs.databricks.com/dev-tools/bundles/index.html for documentation.
+
+bundle:
+  name: menu
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-020bdf1b-ee87.cloud.databricks.com
+
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-020bdf1b-ee87.cloud.databricks.com
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod    
+
+  ## Optionally, there could be 'staging' or 'prod' targets here.
+  #
+  # prod:
+  #   workspace:
+  #     host: https://dbc-020bdf1b-ee87.cloud.databricks.com
+
+resources:
+  jobs:
+    load_bronze_job:
+      name: load_bronze_job
+      tasks:
+        - task_key: run_main_script
+          spark_python_task:
+            python_file: src/load_bronze.py
+          environment_key: dbt_tcheung
+      environments:
+        - environment_key: dbt_tcheung
+          spec:
+            environment_version: "2"
+            dependencies:
+              - boto3
+    menu_autonomous_pipeline:
+      name: menu_autonomous_pipeline
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: "0 0 */6 * * ?"
+        timezone_id: "America/Los_Angeles"
+        pause_status: UNPAUSED
+
+      tasks:
+        - task_key: extract_restaurants_ai
+          spark_python_task:
+            python_file: src/extract_google.py
+          environment_key: agent_env
+
+        - task_key: load_bronze_restaurants
+          depends_on:
+            - task_key: extract_restaurants_ai
+          spark_python_task:
+            python_file: src/load_bronze.py
+          environment_key: agent_env
+
+        - task_key: extract_menus_ai
+          depends_on:
+            - task_key: load_bronze_restaurants
+          spark_python_task:
+            python_file: src/menu_agent.py
+          environment_key: agent_env
+
+        - task_key: load_bronze_menus
+          depends_on:
+            - task_key: extract_menus_ai
+          spark_python_task:
+            python_file: src/load_bronze.py
+          environment_key: agent_env
+
+        - task_key: dbt_build_silver_gold
+          depends_on:
+            - task_key: load_bronze_menus
+          dbt_task:
+            project_directory: menu_analytics
+            catalog: workspace
+            schema: dbt_tcheung
+            commands:
+              - "dbt build"
+            warehouse_id: "70c54129babd1ef1"
+          environment_key: dbt_env
+
+        - task_key: sync_gold_to_supabase
+          depends_on:
+            - task_key: dbt_build_silver_gold
+          environment_key: agent_env
+          spark_python_task:
+            python_file: ./src/sync_supabase.py
+
+      environments:
+        - environment_key: agent_env
+          spec:
+            environment_version: "2"
+            dependencies:
+              - boto3
+              - requests
+              - httpx
+              - beautifulsoup4
+              - pypdf
+              - pydantic
+              - google-genai
+              - ddgs
+              - databricks-sql-connector
+              - python-dotenv
+
+        - environment_key: dbt_env
+          spec:
+            environment_version: "2"
+            dependencies:
+              - dbt-databricks
+

@@ -1,0 +1,10 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: workspace
+    schema: dbt_tcheung
+    
+    tables:
+      - name: bronze_restaurants
+      - name: bronze_menu_items

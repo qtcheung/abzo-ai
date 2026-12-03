@@ -1,0 +1,12 @@
+[0m13:40:33.582264 [debug] [MainThread]: Sending event: {'category': 'dbt', 'action': 'invocation', 'label': 'start', 'context': [<snowplow_tracker.self_describing_json.SelfDescribingJson object at 0x108142ad0>, <snowplow_tracker.self_describing_json.SelfDescribingJson object at 0x1098d3c70>, <snowplow_tracker.self_describing_json.SelfDescribingJson object at 0x1098d3520>]}
+
+
+============================== 13:40:33.585026 | 405c1df9-d46d-44a5-81c6-071b8992669e ==============================
+[0m13:40:33.585026 [info ] [MainThread]: Running with dbt=1.12.6
+[0m13:40:33.585360 [debug] [MainThread]: running dbt with arguments {'use_experimental_parser': 'False', 'log_cache_events': 'False', 'warn_error_options': 'WarnErrorOptionsV2(error=[], warn=[], silence=[])', 'warn_error': 'None', 'profiles_dir': '/Users/tommy/.dbt', 'maximum_seed_size_mib': '1', 'log_format': 'default', 'introspect': 'True', 'write_json': 'True', 'static_parser': 'True', 'quiet': 'False', 'use_colors': 'True', 'send_anonymous_usage_stats': 'True', 'cache_selected_only': 'False', 'printer_width': '80', 'partial_parse': 'True', 'log_path': 'logs', 'indirect_selection': 'eager', 'empty': 'None', 'target_path': 'None', 'hints_enabled': 'True', 'version_check': 'True', 'invocation_command': 'dbt init', 'debug': 'False', 'no_print': 'None', 'fail_fast': 'False'}
+[0m13:40:33.593817 [info ] [MainThread]: Creating dbt configuration folder at /Users/tommy/.dbt
+[0m13:41:16.318127 [debug] [MainThread]: Starter project path: /Users/tommy/.pyenv/versions/3.10.0/lib/python3.10/site-packages/dbt/include/starter_project
+[0m13:41:16.330415 [info ] [MainThread]: Setting up your profile.
+[0m13:41:33.153679 [debug] [MainThread]: Spark adapter: Setting pyhive.hive logging to ERROR
+[0m13:41:33.154116 [debug] [MainThread]: Spark adapter: Setting thrift.transport logging to ERROR
+[0m13:41:33.154300 [debug] [MainThread]: Spark adapter: Setting thrift.protocol logging to ERROR
