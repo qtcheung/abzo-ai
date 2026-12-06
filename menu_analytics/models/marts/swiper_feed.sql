@@ -4,6 +4,14 @@ WITH items AS (
 
 restaurants AS (
     SELECT * FROM {{ ref('silver_restaurants') }}
+),
+
+dish_images AS (
+    SELECT
+        normalized_dish_name,
+        image_url,
+        image_source
+    FROM {{ source('bronze', 'canonical_dish_images') }}
 )
 
 SELECT
@@ -24,7 +32,20 @@ SELECT
     i.price_tier,
     i.source_url,
     i.source_system,
+    img.image_url,
+    img.image_source,
     i.ingested_at
 FROM items i
 INNER JOIN restaurants r
     ON i.restaurant_id = r.restaurant_id
+LEFT JOIN dish_images img
+    ON TRIM(REGEXP_REPLACE(
+        REGEXP_REPLACE(
+            REGEXP_REPLACE(
+                REGEXP_REPLACE(LOWER(COALESCE(i.cleaned_dish_name, i.dish_name)), '\\([^)]*\\)', ' '),
+                '\\b(lunch|dinner|special|combo|small|medium|large|regular|side|kids)\\b', ' '
+            ),
+            '[^a-z0-9\\s]', ' '
+        ),
+        '\\s+', ' '
+    )) = img.normalized_dish_name
