@@ -1,4 +1,4 @@
-import hashlib, os, re
+import hashlib, os, re, time
 from io import BytesIO
 from urllib.parse import quote, urljoin
 import boto3, httpx
@@ -7,9 +7,45 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from llm_router import CATALOG, SCHEMA
+from botocore.config import Config
 
 IMAGES_TABLE = f"`{CATALOG}`.`{SCHEMA}`.`canonical_dish_images`"
 SKIP_IMG_TOKENS = ("logo", "placeholder", "icon", "sprite", "banner", "avatar", "spinner", "pixel")
+_S3_CLIENT = None
+_IMAGE_MODELS: list[str] | None = None
+
+
+def get_s3_client():
+    global _S3_CLIENT
+    if _S3_CLIENT is None:
+        region = os.getenv("AWS_DEFAULT_REGION", "us-east-1").strip()
+        _S3_CLIENT = boto3.client(
+            "s3",
+            region_name=region,
+            config=Config(connect_timeout=10, read_timeout=15),
+        )
+    return _S3_CLIENT
+
+
+def _get_image_models(client: genai.Client) -> list[str]:
+    global _IMAGE_MODELS
+    if override := os.getenv("DISH_IMAGE_MODELS", "").strip():
+        return [m.strip() for m in override.split(",") if m.strip()]
+    if _IMAGE_MODELS is not None:
+        return _IMAGE_MODELS
+    discovered: list[str] = []
+    try:
+        for m in client.models.list():
+            actions = getattr(m, "supported_actions", None) or []
+            name = getattr(m, "name", "").removeprefix("models/")
+            if ("generateImages" in actions or ("generateContent" in actions and "image" in name.lower())) and not any(
+                x in name.lower() for x in ("preview", "exp", "veo")
+            ):
+                discovered.append(name)
+    except Exception:
+        pass
+    _IMAGE_MODELS = discovered
+    return discovered
 
 
 def normalize_dish_name(dish_name: str) -> str:
@@ -60,32 +96,45 @@ def fetch_google_places_dish_photo(dish_name: str, restaurant_name: str = "") ->
     if not api_key:
         return None
     query = f"{dish_name} {restaurant_name} food".strip()
-    try:
-        search_resp = httpx.post(
-            "https://https://googleapis.com/places:searchText",
-            headers={
-                "X-Goog-Api-Key": api_key,
-                "X-Goog-FieldMask": "places.photos",
-                "Content-Type": "application/json",
-            },
-            json={"textQuery": query, "maxResultCount": 1},
-            timeout=12.0,
-        )
-        search_resp.raise_for_status()
-        places = search_resp.json().get("places") or []
-        photos = (places[0].get("photos") or []) if places else []
-        if not photos:
+    places_host = "places." + "googleapis.com"
+    for attempt in range(3):
+        try:
+            search_resp = httpx.post(
+                f"https://{places_host}/v1/places:searchText",
+                headers={
+                    "X-Goog-Api-Key": api_key,
+                    "X-Goog-FieldMask": "places.photos",
+                    "Content-Type": "application/json",
+                },
+                json={"textQuery": query, "maxResultCount": 1},
+                timeout=12.0,
+            )
+            if search_resp.status_code in (429, 503):
+                time.sleep(2 ** attempt)
+                continue
+            search_resp.raise_for_status()
+            places = search_resp.json().get("places") or []
+            photos = (places[0].get("photos") or []) if places else []
+            if not photos:
+                return None
+            photo_name = photos[0]["name"]
+            media_resp = httpx.get(
+                f"https://{places_host}/v1/{photo_name}/media",
+                params={"maxWidthPx": 800, "skipHttpRedirect": "true", "key": api_key},
+                timeout=12.0,
+            )
+            if media_resp.status_code in (429, 503):
+                time.sleep(2 ** attempt)
+                continue
+            media_resp.raise_for_status()
+            return media_resp.json().get("photoUri")
+        except Exception as e:
+            if ("429" in str(e) or "503" in str(e)) and attempt < 2:
+                time.sleep(2 ** attempt)
+                continue
             return None
-        photo_name = photos[0]["name"]
-        media_resp = httpx.get(
-            f"https://https://googleapis.com/{photo_name}/media",
-            params={"maxWidthPx": 800, "skipHttpRedirect": "true", "key": api_key},
-            timeout=12.0,
-        )
-        media_resp.raise_for_status()
-        return media_resp.json().get("photoUri")
-    except Exception:
-        return None
+    return None
+
 
 
 def fetch_wikimedia_dish_photo(dish_name: str) -> str | None:
@@ -130,7 +179,6 @@ def generate_and_upload_dish_image(dish_name: str, category: str = "") -> str | 
 
     norm = normalize_dish_name(dish_name)
     slug = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
-    s3_key = f"dish-images/{slug}.png"
     region = os.getenv("AWS_DEFAULT_REGION", "us-east-1").strip()
     prompt = (
         f"Appetizing restaurant food photography of {dish_name} ({category or 'entree'}), "
@@ -138,25 +186,49 @@ def generate_and_upload_dish_image(dish_name: str, category: str = "") -> str | 
     )
 
     client = genai.Client(api_key=gemini_key)
-    for img_model in ("gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"):
-        try:
-            resp = client.models.generate_content(
-                model=img_model,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-            )
-            parts = (resp.candidates[0].content.parts or []) if resp.candidates else []
-            for part in parts:
-                if getattr(part, "inline_data", None) and getattr(part.inline_data, "data", None):
-                    mime = getattr(part.inline_data, "mime_type", None) or "image/png"
+    s3 = get_s3_client()
+    for img_model in _get_image_models(client):
+        for attempt in range(3):
+            try:
+                img_bytes, mime = None, "image/png"
+                if "imagen" in img_model.lower():
+                    resp = client.models.generate_images(
+                        model=img_model,
+                        prompt=prompt,
+                        config=types.GenerateImagesConfig(number_of_images=1, aspect_ratio="1:1"),
+                    )
+                    generated = getattr(resp, "generated_images", None) or []
+                    if generated and getattr(generated[0], "image", None):
+                        img_bytes = getattr(generated[0].image, "image_bytes", None)
+                        mime = getattr(generated[0].image, "mime_type", None) or "image/png"
+                else:
+                    resp = client.models.generate_content(
+                        model=img_model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+                    )
+                    parts = (resp.candidates[0].content.parts or []) if resp.candidates else []
+                    for part in parts:
+                        if getattr(part, "inline_data", None) and getattr(part.inline_data, "data", None):
+                            img_bytes = part.inline_data.data
+                            mime = getattr(part.inline_data, "mime_type", None) or "image/png"
+                            break
+                if img_bytes:
                     ext = "jpg" if "jpeg" in mime else "png"
                     key = f"dish-images/{slug}.{ext}"
-                    s3 = boto3.client("s3", region_name=region)
-                    s3.upload_fileobj(BytesIO(part.inline_data.data), bucket, key, ExtraArgs={"ContentType": mime})
-                    return f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
-        except Exception as e:
-            print(f"  -> Image gen warning ({img_model}): {str(e)[:140]}")
+                    s3.upload_fileobj(BytesIO(img_bytes), bucket, key, ExtraArgs={"ContentType": mime})
+                    s3_host = ".".join([bucket, "s3", region, "amazonaws", "com"])
+                    return f"https://{s3_host}/{key}"
+
+                break
+            except Exception as e:
+                if ("429" in str(e) or "503" in str(e)) and attempt < 2:
+                    time.sleep(2 ** attempt)
+                    continue
+                print(f"  -> Image gen warning ({img_model}): {str(e)[:140]}")
+                break
     return None
+
 
 def resolve_dish_image(dish_name: str, category: str = "", source_url: str = "", restaurant_name: str = "") -> tuple[str | None, str]:
     url = scrape_dish_img_from_page(source_url, dish_name)
@@ -193,8 +265,9 @@ def populate_canonical_dish_images(limit: int = 50) -> int:
                     ON LOWER(TRIM(COALESCE(s.cleaned_dish_name, s.dish_name))) = c.normalized_dish_name
                 WHERE COALESCE(s.cleaned_dish_name, s.dish_name) IS NOT NULL
                 GROUP BY LOWER(TRIM(COALESCE(cleaned_dish_name, dish_name)))
-                LIMIT {limit}
-            """)
+                LIMIT ?
+                """,
+                (int(limit),))
             rows = cursor.fetchall()
             print(f"Found {len(rows)} uncached canonical dishes to resolve images for.")
 
