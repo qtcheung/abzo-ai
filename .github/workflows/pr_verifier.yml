@@ -1,0 +1,50 @@
+name: PR Verifier & Unit Tests
+
+on:
+  pull_request: 
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: 
+          fetch-depth: 0
+      
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install "pytest>=7.4,<8.2" httpx python-dotenv pydantic beautifulsoup4 ddgs pypdf google-genai databricks-sdk databricks-sql-connector confluent-kafka
+  
+      - name: Run unit tests
+        run: PYTHONPATH=src python3 -m pytest tests/ -v
+      
+      - name: Run AI PR Verifier
+        id: verifier
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: git diff origin/main...HEAD | PYTHONPATH=src python3 src/pr_verifier.py > review.md
+
+      - name: Post PR review comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          if [ -s review.md ]; then
+            gh pr comment "$PR_URL" --body-file review.md
+          else
+            echo "review.md is empty or missing; skipping PR comment."
+          fi
+
+      - name: Enforce verdict
+        if: steps.verifier.outcome != 'success'
+        run: exit 1

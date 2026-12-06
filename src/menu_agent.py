@@ -1,5 +1,5 @@
 from urllib.parse import urljoin,urlparse
-import os, json, uuid, httpx, time, hashlib
+import os, sys, json, uuid, httpx, time, hashlib
 from pathlib import Path
 from datetime import datetime, timezone
 from bs4 import BeautifulSoup
@@ -25,6 +25,8 @@ except ImportError:
 SECRET_KEYS = [
     "GOOGLE_PLACES_API_KEY",
     "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_DEFAULT_REGION",
@@ -287,50 +289,151 @@ def fetch_page_text(url: str) -> dict:
 
         return {"url": url, "error": str(e), "menu_links": [], "text": ""} 
 
-def generate_retry (client: genai.Client, contents: str|list, config: types.GenerateContentConfig):
-    models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+def _get_ranked_candidates(provider_filter: str | None = None) -> list[dict]:
+    try:
+        from llm_router import get_ranked_models
+        with get_db_conn() as conn:
+            with conn.cursor() as cursor:
+                ranked = get_ranked_models(cursor)
+        if provider_filter:
+            ranked = [m for m in ranked if m.get("provider") == provider_filter]
+        if ranked:
+            return ranked
+    except Exception as e:
+        print(f"  -> Registry lookup fallback ({e})")
+    from llm_router import discover_live_models
+    live = discover_live_models()
+    return [m for m in live if m.get("provider") == provider_filter] if provider_filter else live
+
+def _log_router_outcome(candidate: dict, success: bool, items_count: int, latency_sec: float, is_fatal_404: bool = False) -> None:
+    try:
+        from llm_router import record_model_outcome
+        with get_db_conn() as conn:
+            with conn.cursor() as cursor:
+                record_model_outcome(
+                    cursor,
+                    provider=candidate["provider"],
+                    model_id=candidate["model_id"],
+                    success=success,
+                    items_count=items_count,
+                    latency_sec=latency_sec,
+                    is_fatal_404=is_fatal_404,
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+def generate_retry(client: genai.Client, contents: str | list, config: types.GenerateContentConfig):
+    candidates = _get_ranked_candidates(provider_filter="gemini")
     last_error = None
-    for model_name in models:
-        for attempt in range(1,4):
+    for cand in candidates:
+        model_name = cand["model_id"]
+        for attempt in range(1, 3):
+            t0 = time.monotonic()
             try:
-                return client.models.generate_content(model=model_name, contents=contents, config=config)
+                resp = client.models.generate_content(model=model_name, contents=contents, config=config)
+                _log_router_outcome(cand, True, 0, time.monotonic() - t0)
+                return resp
             except (ServerError, ClientError) as e:
                 last_error = e
-                if getattr(e,"code", None) == 429:
-                    print (f"429 RPM quota hit on {model_name}, sleeping 45s...")
-                    time.sleep(45)
-                    continue
-                elif getattr(e,"code", None) in (400, 404):
-                    raise
+                code = getattr(e, "code", None)
+                _log_router_outcome(cand, False, 0, time.monotonic() - t0, is_fatal_404=(code == 404))
+                if code in (400, 404, 429):
+                    print(f"HTTP {code} on {model_name}, rotating to next ranked model...")
+                    break
                 wait = 5 * attempt
-                print (f"503 spike on {model_name} (attempt {attempt}/3), waiting {wait}s...")
+                print(f"503 spike on {model_name} (attempt {attempt}/2), waiting {wait}s...")
                 time.sleep(wait)
     raise last_error
 
-def extract_menu (client: genai.Client, system_prompt: str, restaurant: dict, max_rounds: int = 3) -> MenuExtractionResult:
+def _fallback_multi_provider_extract(restaurant: dict, attempt_history: list[str]) -> MenuExtractionResult:
+    from model_bakeoff import gather_restaurant_context, verify_recovery_fix
+    from llm_router import generate_text
+
+    ranked = _get_ranked_candidates()
+    non_gemini = [c for c in ranked if c.get("provider") != "gemini"]
+    candidates = (non_gemini or ranked)[:4]
+    if not candidates:
+        return MenuExtractionResult(menu_found=False, source_url=None, items=[])
+
+    rest_ctx = {
+        "restaurant_id": restaurant.get("source_restaurant_id"),
+        "restaurant_name": restaurant.get("name"),
+        "address": restaurant.get("address") or "",
+        "website": restaurant.get("website") or "",
+        "error_msg": "; ".join(attempt_history) or "Primary extraction returned 0 items",
+    }
+    urls, pages_by_url = gather_restaurant_context(rest_ctx)
+    if not pages_by_url:
+        return MenuExtractionResult(menu_found=False, source_url=None, items=[])
+
+    excerpts = [f"URL: {u}\nEXCERPT:\n{txt[:8000]}" for u, txt in pages_by_url.items()]
+    sys_prompt = (
+        "Extract grounded menu items with prices from the accessible page excerpts. "
+        "Return ONLY valid JSON: {\"source_url\": \"https://...\", \"items\": [{\"dish_name\": \"...\", \"category\": \"Entrees\", \"description\": null, \"price\": 12.99}]}"
+    )
+    user_prompt = (
+        f"Restaurant: {rest_ctx['restaurant_name']}\nAddress: {rest_ctx['address']}\n"
+        f"Search URLs: {urls[:6]}\nAccessible Page Excerpts:\n" + "\n---\n".join(excerpts)
+    )
+
+    for cand in candidates:
+        print(f"  -> Multi-provider fallback: trying {cand['provider']} / {cand['model_id']}...")
+        t0 = time.monotonic()
+        try:
+            raw = generate_text(cand, sys_prompt, user_prompt)
+            latency = time.monotonic() - t0
+            cleaned = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+            parsed = json.loads(cleaned)
+            oracle_payload = {
+                "source_url": parsed.get("source_url"),
+                "items": [{"name": it.get("dish_name") or it.get("name"), "price": it.get("price")} for it in (parsed.get("items") or [])],
+            }
+            verified, matched, err = verify_recovery_fix(rest_ctx, oracle_payload, pages_by_url)
+            _log_router_outcome(cand, verified, matched, latency)
+            if verified:
+                items = [
+                    MenuItem(
+                        dish_name=str(it.get("dish_name") or it.get("name")),
+                        category=str(it.get("category") or "Menu"),
+                        description=it.get("description"),
+                        price=float(str(it["price"]).replace("$", "").strip()) if it.get("price") is not None else None,
+                    )
+                    for it in (parsed.get("items") or [])
+                    if (it.get("dish_name") or it.get("name"))
+                ]
+                if items:
+                    return MenuExtractionResult(menu_found=True, source_url=parsed.get("source_url"), items=items)
+            else:
+                print(f"     -> Oracle rejected {cand['model_id']}: {err}")
+        except Exception as e:
+            _log_router_outcome(cand, False, 0, time.monotonic() - t0, is_fatal_404=("404" in str(e)))
+            print(f"     -> Failed {cand['model_id']}: {str(e)[:120]}")
+
+    return MenuExtractionResult(menu_found=False, source_url=None, items=[])
+
+def extract_menu(client: genai.Client, system_prompt: str, restaurant: dict) -> MenuExtractionResult:
     if is_blocked_url(restaurant.get("website") or ""):
         restaurant["website"] = None
 
     attempt_history = []
-    for round_num in range(1, max_rounds + 1):
-        print(f"  -> Learning Round {round_num}/{max_rounds} for {restaurant['name']}...")
-        user_prompt = (
-            f"Extract the menu for this restaurant:\n{json.dumps(restaurant, indent=2)}\n\n"
-            f"Learned extraction rules: {playbook['extraction_rules'] or ['None yet']}\n"
-            f"Blocked domains to skip: {sorted(playbook['blocked_domains'])[:40]}\n"
-            f"Previous failed attempts on this restaurant: {attempt_history or ['First attempt']}\n"
+    print(f"  -> Extracting menu for {restaurant['name']}...")
+    user_prompt = (
+        f"Extract the menu for this restaurant:\n{json.dumps(restaurant, indent=2)}\n\n"
+        f"Learned extraction rules: {playbook['extraction_rules'] or ['None yet']}\n"
+        f"Blocked domains to skip: {sorted(playbook['blocked_domains'])[:40]}\n"
         "Instructions: Do NOT repeat failed queries/URLs. Call register_playbook_rule to block non-menu/403 domains "
         "and save reusable query_template or extraction_rule tactics whenever you crack a tough site."
     )
-    
-        tool_resp = generate_retry (client, user_prompt,
-        types.GenerateContentConfig(
-            system_instruction=system_prompt, 
-            tools=[search_menu_urls, fetch_page_text, register_playbook_rule],
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                maximum_remote_calls=8 
-            ),
-            temperature=0.15 * (round_num - 1),
+    try:
+        tool_resp = generate_retry(
+            client,
+            user_prompt,
+            types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                tools=[search_menu_urls, fetch_page_text, register_playbook_rule],
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=8),
+                temperature=0.0,
             ),
         )
         print(f"  -> Pass 1 summary: {(tool_resp.text or '')[:400]}")
@@ -342,23 +445,23 @@ def extract_menu (client: genai.Client, system_prompt: str, restaurant: dict, ma
             history = [user_prompt, tool_resp.text or ""]
         history.append("Convert the extracted menu findings into the required JSON schema.")
         structured_resp = generate_retry(
-            client, 
+            client,
             history,
             types.GenerateContentConfig(
                 system_instruction=system_prompt,
-                response_mime_type="application/json", 
-                response_schema=MenuExtractionResult, 
-                temperature=0.0
-            )
-  )
+                response_mime_type="application/json",
+                response_schema=MenuExtractionResult,
+                temperature=0.0,
+            ),
+        )
         result = MenuExtractionResult.model_validate_json(structured_resp.text)
         if result.menu_found and result.items:
             return result
+        attempt_history.append(f"Primary pass found 0 items (source_url={result.source_url})")
+    except Exception as e:
+        attempt_history.append(f"Primary pass error: {str(e)[:120]}")
 
-        attempt_history.append(f"Round {round_num} found 0 items (source_url={result.source_url})")
-        time.sleep(2)
-
-    return MenuExtractionResult(menu_found=False, source_url=None, items=[])
+    return _fallback_multi_provider_extract(restaurant, attempt_history)
 
 def publish_menu (producer: MenuKafkaProducer, restaurant: dict, result: MenuExtractionResult) -> int:
     if not result.menu_found or not result.items:
@@ -491,19 +594,29 @@ if __name__ == "__main__":
     print(f"Loaded playbook: {len(playbook['blocked_domains'])} blocked domains, {len(playbook['query_templates'])} query templates, {len(playbook['extraction_rules'])} extraction rules.")
     restaurants = fetch_unscraped_restaurants(limit=5)
     print(f"Found {len(restaurants)} unscraped restaurants.")
+
+    had_failures = False
     for idx, restaurant in enumerate(restaurants, start=1):
         playwright_calls = 0
-        print (f"[{idx}/{len(restaurants)}] Extracting menu for {restaurant['name']}...")
+        print(f"[{idx}/{len(restaurants)}] Extracting menu for {restaurant['name']}...")
         try:
-            result = extract_menu(client, system_prompt, restaurant) 
+            result = extract_menu(client, system_prompt, restaurant)
             publish_count = publish_menu(producer, restaurant, result)
-            print (result.menu_found,publish_count)
+            print(result.menu_found, publish_count)
             status = "SUCCESS" if publish_count > 0 else "NO_MENU"
+            if publish_count == 0:
+                had_failures = True
             log_extraction_attempt(restaurant["source_restaurant_id"], restaurant["name"], status, publish_count)
         except Exception as e:
+            had_failures = True
             print(f"Failed for {restaurant['name']}: {e}")
             log_extraction_attempt(restaurant["source_restaurant_id"], restaurant["name"], "ERROR", 0)
         time.sleep(10)
+
+    if "--bakeoff" in sys.argv or had_failures:
+        print("\n[Self-Training] Triggering multi-provider model bake-off...")
+        from model_bakeoff import run_bakeoff
+        run_bakeoff(limit=3, max_models=6)
 
 
     

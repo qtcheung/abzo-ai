@@ -1,0 +1,11 @@
+httpx
+python-dotenv
+google-genai
+databricks-sdk
+databricks-sql-connector
+beautifulsoup4
+ddgs
+pypdf
+playwright
+boto3
+pytest>=7.4,<8.2
