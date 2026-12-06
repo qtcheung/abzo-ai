@@ -7,7 +7,7 @@ def _clean_ident(val: str, default: str) -> str:
     return clean if clean else default
 
 CATALOG = _clean_ident(os.getenv("DATABRICKS_CATALOG", "workspace"), "workspace")
-SCHEMA = _clean_ident(os.getenv("DATABRICKS_SCHEMA", "default"), "default")
+SCHEMA = _clean_ident(os.getenv("DATABRICKS_SCHEMA", "dbt_tcheung"), "dbt_tcheung")
 REGISTRY_TABLE = f"`{CATALOG}`.`{SCHEMA}`.`llm_model_registry`"
 
 def ensure_registry_table(cursor) -> None:
@@ -124,14 +124,13 @@ def sync_model_registry(cursor) -> int:
     merge_sql = f"""
         MERGE INTO {REGISTRY_TABLE} AS target
         USING (
-            SELECT CAST(%s AS STRING) AS provider, 
-                   CAST(%s AS STRING) AS model_id,
-                   CAST(%s AS STRING) AS base_url,
-                   CAST(%s AS STRING) AS api_key_env
+            SELECT CAST(? AS STRING) AS provider, 
+                   CAST(? AS STRING) AS model_id,
+                   CAST(? AS STRING) AS base_url,
+                   CAST(? AS STRING) AS api_key_env
         ) AS src
         ON target.provider = src.provider AND target.model_id = src.model_id
         WHEN MATCHED THEN UPDATE SET
-            is_active = TRUE,
             base_url = src.base_url, 
             api_key_env = src.api_key_env, 
             updated_at = current_timestamp()
@@ -151,13 +150,13 @@ def sync_model_registry(cursor) -> int:
     active_providers = sorted({m["provider"] for m in models})
     for prov in active_providers:
         live_ids = [m["model_id"] for m in models if m["provider"] == prov]
-        placeholders = ", ".join(["%s"] * len(live_ids))
+        placeholders = ", ".join(["?"] * len(live_ids))
         cursor.execute(
             f"UPDATE {REGISTRY_TABLE} SET is_active = FALSE, updated_at = current_timestamp() "
-            f"WHERE provider = %s AND model_id NOT IN ({placeholders})",
+            f"WHERE provider = ? AND model_id NOT IN ({placeholders})",
             (prov, *live_ids),
         )
-        
+
     return len(models)    
 
 def get_ranked_models(cursor=None) -> list[dict]:
@@ -201,7 +200,7 @@ def record_model_outcome(
         f"""
         SELECT trials, successes, total_items, avg_latency_sec, consecutive_errors
         FROM {REGISTRY_TABLE}
-        WHERE provider = %s AND model_id = %s
+        WHERE provider = ? AND model_id = ?
         """,
         (provider, model_id),
     )
@@ -221,15 +220,15 @@ def record_model_outcome(
     cursor.execute(
         f"""
         UPDATE {REGISTRY_TABLE}
-        SET is_active = %s,
-            trials = %s,
-            successes = %s,
-            total_items = %s,
-            avg_latency_sec = %s,
-            consecutive_errors = %s,
-            win_score = %s,
+        SET is_active = ?,
+            trials = ?,
+            successes = ?,
+            total_items = ?,
+            avg_latency_sec = ?,
+            consecutive_errors = ?,
+            win_score = ?,
             updated_at = current_timestamp()
-        WHERE provider = %s AND model_id = %s
+        WHERE provider = ? AND model_id = ?
         """,
         (
             still_active,
@@ -256,15 +255,18 @@ def generate_text(candidate: dict, system_prompt: str, user_prompt: str) -> str:
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
+        cfg_kwargs = {
+            "system_instruction": system_prompt,
+            "temperature": 0.1,
+            "max_output_tokens": 1500,
+        }
+        if "lite" not in candidate["model_id"].lower():
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+
         response = client.models.generate_content(
             model=candidate["model_id"],
             contents=user_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0.1,
-                max_output_tokens=1500,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
+            config=types.GenerateContentConfig(**cfg_kwargs),
         )
         return (response.text or "").strip()
 
