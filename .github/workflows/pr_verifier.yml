@@ -21,7 +21,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install "pytest>=7.4,<8.2" httpx python-dotenv google-genai databricks-sdk databricks-sql-connector
+        run: pip install "pytest>=7.4,<8.2" httpx python-dotenv pydantic beautifulsoup4 ddgs pypdf google-genai databricks-sdk databricks-sql-connector confluent-kafka
   
       - name: Run unit tests
         run: PYTHONPATH=src python3 -m pytest tests/ -v
@@ -31,7 +31,7 @@ jobs:
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: git diff origin/main...HEAD | python3 src/pr_verifier.py > review.md
+        run: git diff origin/main...HEAD | PYTHONPATH=src python3 src/pr_verifier.py > review.md
 
       - name: Post PR review comment
         if: always()
