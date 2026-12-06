@@ -96,21 +96,30 @@ def sync_gold_tables():
                 restaurant_rows.append({"id": to_uuid("restaurant", r_id), "name": name, "latitude": float(lat), "longitude": float(lon), "city": extract_city(address)})
     
             query = """
-                    SELECT menu_item_id, restaurant_id, dish_name, cleaned_dish_name, category, description, price 
+                    SELECT menu_item_id, restaurant_id, dish_name, cleaned_dish_name, category, description, price, image_url 
                     FROM workspace.dbt_tcheung.swiper_feed 
                     WHERE menu_item_id IS NOT NULL 
                     AND restaurant_id IS NOT NULL
             """
             cursor.execute(query)
             rows = cursor.fetchall()
-            for m_id, r_id, dish_name, cleaned_name, category, description, price in rows:
+            for m_id, r_id, dish_name, cleaned_name, category, description, price, image_url in rows:
                 if r_id not in synced_restaurant_ids:
                     continue
                 item_uuid = to_uuid("menu_item", m_id)
                 if item_uuid in seen_menu_ids:
                     continue
                 seen_menu_ids.add(item_uuid)
-                menu_rows.append({"id": to_uuid("menu_item", m_id), "restaurant_id": to_uuid("restaurant", r_id), "dish_name": cleaned_name or dish_name, "price": float(price) if price is not None else 0.0, "category": category, "description": description, "is_regional_benchmark": False})
+                menu_rows.append({
+                    "id": to_uuid("menu_item", m_id),
+                    "restaurant_id": to_uuid("restaurant", r_id),
+                    "dish_name": cleaned_name or dish_name,
+                    "price": float(price) if price is not None else 0.0,
+                    "category": category,
+                    "description": description,
+                    "image_url": image_url,
+                    "is_regional_benchmark": False,
+                })
     r_count = upsert_to_supabase("restaurants", restaurant_rows)
     m_count = upsert_to_supabase("menu_items", menu_rows)
     print (f"Upsert {r_count} for restaurants")

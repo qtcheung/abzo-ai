@@ -74,7 +74,7 @@ resources:
             python_file: src/load_bronze.py
           environment_key: agent_env
 
-        - task_key: dbt_build_silver_gold
+        - task_key: dbt_build_silver
           depends_on:
             - task_key: load_bronze_menus
           dbt_task:
@@ -82,13 +82,32 @@ resources:
             catalog: workspace
             schema: dbt_tcheung
             commands:
-              - "dbt build"
+              - "dbt build --exclude marts"
+            warehouse_id: "70c54129babd1ef1"
+          environment_key: dbt_env
+
+        - task_key: enrich_dish_images
+          depends_on:
+            - task_key: dbt_build_silver
+          spark_python_task:
+            python_file: src/dish_image_agent.py
+          environment_key: agent_env
+
+        - task_key: dbt_build_gold
+          depends_on:
+            - task_key: enrich_dish_images
+          dbt_task:
+            project_directory: menu_analytics
+            catalog: workspace
+            schema: dbt_tcheung
+            commands:
+              - "dbt build --select marts"
             warehouse_id: "70c54129babd1ef1"
           environment_key: dbt_env
 
         - task_key: sync_gold_to_supabase
           depends_on:
-            - task_key: dbt_build_silver_gold
+            - task_key: dbt_build_gold
           environment_key: agent_env
           spark_python_task:
             python_file: ./src/sync_supabase.py

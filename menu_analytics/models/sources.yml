@@ -8,3 +8,4 @@ sources:
     tables:
       - name: bronze_restaurants
       - name: bronze_menu_items
+      - name: canonical_dish_images

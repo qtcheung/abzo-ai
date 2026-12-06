@@ -292,5 +292,8 @@ def populate_canonical_dish_images(limit: int = 50) -> int:
 
 
 if __name__ == "__main__":
-    load_dotenv(".env")
+    from sync_supabase import load_runtime_secrets
+
+    load_runtime_secrets()
     populate_canonical_dish_images(limit=int(os.getenv("DISH_IMAGE_BATCH", "25")))
+
