@@ -125,3 +125,25 @@ def test_load_runtime_secrets_local_env(monkeypatch):
         dish_image_agent._load_runtime_secrets()
         assert mock_dotenv.called
     assert os.environ["GEMINI_API_KEY"] == "local-key"
+
+def test_menu_agent_load_runtime_secrets_skips_missing_optional_secret(monkeypatch):
+    import menu_agent
+
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "13.3")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    def _mock_get(scope, key):
+        if key == "OPENROUTER_API_KEY":
+            raise Exception("Secret does not exist")
+        return f"mock_{key}"
+
+    mock_w = MagicMock()
+    mock_w.dbutils.secrets.get.side_effect = _mock_get
+    with patch("menu_agent.load_dotenv"), patch(
+        "databricks.sdk.WorkspaceClient", return_value=mock_w
+    ):
+        menu_agent.load_runtime_secrets()
+
+    assert os.environ["GEMINI_API_KEY"] == "mock_GEMINI_API_KEY"
+    assert "OPENROUTER_API_KEY" not in os.environ

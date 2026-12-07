@@ -308,7 +308,10 @@ def _load_runtime_secrets(scope: str = "menu-pipeline") -> None:
             "S3_BUCKET_NAME",
         ):
             if not os.getenv(key):
-                os.environ[key] = w.dbutils.secrets.get(scope=scope, key=key)
+                try:
+                    os.environ[key] = w.dbutils.secrets.get(scope=scope, key=key)
+                except Exception:
+                    print(f"Optional secret {key} not found in {scope}; skipping.")
 
 
 if __name__ == "__main__":
