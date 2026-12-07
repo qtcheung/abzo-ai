@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 from dish_image_agent import normalize_dish_name, scrape_dish_img_from_page, resolve_dish_image
 from types import SimpleNamespace
 import dish_image_agent
+import os
 
 def test_normalize_dish_name_strips_modifiers():
     assert normalize_dish_name("Lunch Chicken Parmigiana (GF)") == "chicken parmigiana"
@@ -90,3 +91,37 @@ def test_populate_canonical_dish_images_uses_parameterized_sql():
         merge_call_args = mock_cursor.execute.call_args_list[2][0]
         assert "MERGE INTO" in merge_call_args[0]
         assert merge_call_args[1][2] == "https://example.com"
+
+def test_load_runtime_secrets_databricks_env(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "13.3")
+    for key in (
+        "DATABRICKS_SERVER_HOSTNAME",
+        "DATABRICKS_HTTP_PATH",
+        "DATABRICKS_TOKEN",
+        "GEMINI_API_KEY",
+        "GOOGLE_PLACES_API_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_DEFAULT_REGION",
+        "S3_BUCKET_NAME",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    mock_w = MagicMock()
+    mock_w.dbutils.secrets.get.side_effect = lambda scope, key: f"mock_{key}"
+    with patch("dish_image_agent.load_dotenv"), patch(
+        "databricks.sdk.WorkspaceClient", return_value=mock_w
+    ):
+        dish_image_agent._load_runtime_secrets()
+
+    assert os.environ["GEMINI_API_KEY"] == "mock_GEMINI_API_KEY"
+    assert os.environ["S3_BUCKET_NAME"] == "mock_S3_BUCKET_NAME"
+
+
+def test_load_runtime_secrets_local_env(monkeypatch):
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "local-key")
+    with patch("dish_image_agent.load_dotenv") as mock_dotenv:
+        dish_image_agent._load_runtime_secrets()
+        assert mock_dotenv.called
+    assert os.environ["GEMINI_API_KEY"] == "local-key"

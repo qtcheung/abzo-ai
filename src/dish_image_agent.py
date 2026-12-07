@@ -290,10 +290,28 @@ def populate_canonical_dish_images(limit: int = 50) -> int:
         conn.commit()
     return resolved_count
 
+def _load_runtime_secrets(scope: str = "menu-pipeline") -> None:
+    load_dotenv()
+    if os.getenv("DATABRICKS_RUNTIME_VERSION"):
+        from databricks.sdk import WorkspaceClient
+
+        w = WorkspaceClient()
+        for key in (
+            "DATABRICKS_SERVER_HOSTNAME",
+            "DATABRICKS_HTTP_PATH",
+            "DATABRICKS_TOKEN",
+            "GEMINI_API_KEY",
+            "GOOGLE_PLACES_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_DEFAULT_REGION",
+            "S3_BUCKET_NAME",
+        ):
+            if not os.getenv(key):
+                os.environ[key] = w.dbutils.secrets.get(scope=scope, key=key)
+
 
 if __name__ == "__main__":
-    from sync_supabase import load_runtime_secrets
-
-    load_runtime_secrets()
+    _load_runtime_secrets()
     populate_canonical_dish_images(limit=int(os.getenv("DISH_IMAGE_BATCH", "25")))
 
