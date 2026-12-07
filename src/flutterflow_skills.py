@@ -4,10 +4,8 @@ import httpx
 
 SPEC_PATH = Path(__file__).resolve().parent.parent / "prompts" / "flutterflow_spec.md"
 
-
 def read_flutterflow_spec(path: Path = SPEC_PATH) -> str:
     return path.read_text(encoding="utf-8").strip()
-
 
 def inspect_supabase_contract(
     sample_lat: float = 34.05,
@@ -45,23 +43,25 @@ def inspect_supabase_contract(
 
     rpc_sample_columns: list[str] = []
     if "get_nearby_swiper_feed" in rpcs:
-        try:
-            rpc_resp = httpx.post(
-                f"{supabase_url}/rest/v1/rpc/get_nearby_swiper_feed",
-                headers=headers,
-                json={
-                    "user_lat": sample_lat,
-                    "user_lng": sample_lng,
-                    "max_distance_miles": max_distance_miles,
-                },
-                timeout=15.0,
-            )
-            if rpc_resp.status_code == 200:
-                rows = rpc_resp.json() or []
-                if rows and isinstance(rows[0], dict):
-                    rpc_sample_columns = list(rows[0].keys())
-        except Exception:
-            pass
+        for radius in (max_distance_miles, 5000.0):
+            try:
+                rpc_resp = httpx.post(
+                    f"{supabase_url}/rest/v1/rpc/get_nearby_swiper_feed",
+                    headers=headers,
+                    json={
+                        "user_lat": sample_lat,
+                        "user_lng": sample_lng,
+                        "max_distance_miles": radius,
+                    },
+                    timeout=15.0,
+                )
+                if rpc_resp.status_code == 200:
+                    rows = rpc_resp.json() or []
+                    if rows and isinstance(rows[0], dict):
+                        rpc_sample_columns = list(rows[0].keys())
+                        break
+            except Exception:
+                pass
 
     return {
         "tables": tables,
