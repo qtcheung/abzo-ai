@@ -43,7 +43,10 @@ def load_runtime_secrets(scope: str = "menu-pipeline"):
         w = WorkspaceClient()
         for key in SECRET_KEYS:
             if not os.getenv(key):
-                os.environ[key] = w.dbutils.secrets.get(scope=scope, key=key)
+                try:
+                    os.environ[key] = w.dbutils.secrets.get(scope=scope, key=key)
+                except Exception:
+                    print(f"Optional secret {key} not found in {scope}; skipping.")
 
 load_runtime_secrets()
 
