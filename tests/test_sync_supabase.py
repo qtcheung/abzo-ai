@@ -30,10 +30,14 @@ def test_upsert_to_supabase_batches_and_headers():
     assert [len(c.kwargs["json"]) for c in mock_post.call_args_list] == [500, 500, 200]
 
 def test_sync_gold_tables_propagates_image_url():
+    s3_url = "https://amazonaws.com"
     mock_cursor = MagicMock()
     mock_cursor.fetchall.side_effect = [
         [("rest_1", "Din Tai Fung", "123 Main St, Arcadia, CA 91006, USA", 34.13, -118.05)],
-        [("item_1", "rest_1", "Chicken XLB", "Chicken Xiao Long Bao", "Dim Sum", "Steamed dumplings", 16.5, "https://example.com")],
+        [
+            ("item_1", "rest_1", "Chicken XLB", "Chicken Xiao Long Bao", "Dim Sum", "Steamed dumplings", 16.5, s3_url),
+            ("item_2", "rest_1", "Bone Broth", "Bone Broth", "Soup", "Rich broth", 8.0, "https://umibuffet.com"),
+        ],
     ]
     mock_conn = MagicMock()
     mock_conn.__enter__.return_value = mock_conn
@@ -46,4 +50,5 @@ def test_sync_gold_tables_propagates_image_url():
         assert mock_upsert.call_count == 2
         menu_call = mock_upsert.call_args_list[1]
         assert menu_call[0][0] == "menu_items"
-        assert menu_call[0][1][0]["image_url"] == "https://example.com"
+        assert menu_call[0][1][0]["image_url"] == s3_url
+        assert menu_call[0][1][1]["image_url"] is None

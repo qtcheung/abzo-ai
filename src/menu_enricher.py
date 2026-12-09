@@ -1,3 +1,4 @@
+from dish_image_agent import is_complete_menu_dish
 
 class MenuEnricher:
     def __init__(self):

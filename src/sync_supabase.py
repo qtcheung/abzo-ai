@@ -2,6 +2,7 @@ import os, uuid, httpx
 from dotenv import load_dotenv 
 from databricks import sql
 from databricks.sdk.core import Config
+from dish_image_agent import is_complete_menu_dish
 
 SECRET_KEYS = [
     "SUPABASE_URL",
@@ -96,34 +97,51 @@ def sync_gold_tables():
                 restaurant_rows.append({"id": to_uuid("restaurant", r_id), "name": name, "latitude": float(lat), "longitude": float(lon), "city": extract_city(address)})
     
             query = """
-                    SELECT menu_item_id, restaurant_id, dish_name, cleaned_dish_name, category, description, price, image_url 
-                    FROM workspace.dbt_tcheung.swiper_feed 
-                    WHERE menu_item_id IS NOT NULL 
-                    AND restaurant_id IS NOT NULL
+                    SELECT
+                        sf.menu_item_id,
+                        sf.restaurant_id,
+                        sf.dish_name,
+                        sf.cleaned_dish_name,
+                        sf.category,
+                        sf.description,
+                        sf.price,
+                        COALESCE(c.image_url, sf.image_url) AS image_url
+                    FROM workspace.dbt_tcheung.swiper_feed sf
+                    LEFT JOIN workspace.dbt_tcheung.canonical_dish_images c
+                        ON LOWER(TRIM(COALESCE(sf.cleaned_dish_name, sf.dish_name))) = c.normalized_dish_name
+                    WHERE sf.menu_item_id IS NOT NULL 
+                    AND sf.restaurant_id IS NOT NULL
             """
             cursor.execute(query)
             rows = cursor.fetchall()
             for m_id, r_id, dish_name, cleaned_name, category, description, price, image_url in rows:
                 if r_id not in synced_restaurant_ids:
                     continue
+                if price is None or float(price) <= 0:
+                    continue
+                display_name = cleaned_name or dish_name
+                if not is_complete_menu_dish(display_name, category or ""):
+                    continue
                 item_uuid = to_uuid("menu_item", m_id)
                 if item_uuid in seen_menu_ids:
                     continue
                 seen_menu_ids.add(item_uuid)
+                raw_img = (image_url or "").strip()
+                safe_img = raw_img if "amazonaws.com" in raw_img else None
                 menu_rows.append({
-                    "id": to_uuid("menu_item", m_id),
+                    "id": item_uuid,
                     "restaurant_id": to_uuid("restaurant", r_id),
-                    "dish_name": cleaned_name or dish_name,
-                    "price": float(price) if price is not None else 0.0,
+                    "dish_name": display_name,
+                    "price": float(price),
                     "category": category,
                     "description": description,
-                    "image_url": image_url,
+                    "image_url": safe_img,
                     "is_regional_benchmark": False,
                 })
     r_count = upsert_to_supabase("restaurants", restaurant_rows)
     m_count = upsert_to_supabase("menu_items", menu_rows)
-    print (f"Upsert {r_count} for restaurants")
-    print (f"Upsert {m_count} for menu_items")
+    print(f"Upsert {r_count} for restaurants")
+    print(f"Upsert {m_count} for menu_items")
 
 if __name__ == "__main__":
     sync_gold_tables()

@@ -15,6 +15,7 @@ from databricks.sdk.core import Config
 from io import BytesIO
 from pypdf import PdfReader
 from typing import Literal
+from dish_image_agent import is_complete_menu_dish
 
 try:
     from playwright.sync_api import sync_playwright
@@ -427,6 +428,8 @@ def extract_menu(client: genai.Client, system_prompt: str, restaurant: dict) -> 
         f"Blocked domains to skip: {sorted(playbook['blocked_domains'])[:40]}\n"
         "Instructions: Do NOT repeat failed queries/URLs. Call register_playbook_rule to block non-menu/403 domains "
         "and save reusable query_template or extraction_rule tactics whenever you crack a tough site."
+        "Exclude standalone raw ingredients, add-on modifiers, extra protein patties (e.g., '3 patties', 'extra cheese'), "
+        "single toppings (e.g., 'onions', 'lettuce', 'avocado'), and dipping sauces unless sold as a complete prepared menu dish."
     )
     try:
         tool_resp = generate_retry(
@@ -466,33 +469,41 @@ def extract_menu(client: genai.Client, system_prompt: str, restaurant: dict) -> 
 
     return _fallback_multi_provider_extract(restaurant, attempt_history)
 
-def publish_menu (producer: MenuKafkaProducer, restaurant: dict, result: MenuExtractionResult) -> int:
+def publish_menu(producer: MenuKafkaProducer, restaurant: dict, result: MenuExtractionResult) -> int:
     if not result.menu_found or not result.items:
         print(f"No verifiable menu found for {restaurant['name']}.")
         return 0
 
-    for item in result.items:
+    valid_items = [
+        item for item in result.items
+        if is_complete_menu_dish(item.dish_name, item.category or "")
+    ]
+    if not valid_items:
+        print(f"No complete menu dishes found for {restaurant['name']} after filtering raw ingredients.")
+        return 0
+
+    for item in valid_items:
         raw_key = f"{restaurant['source_restaurant_id']}:{item.dish_name.strip().lower()}"
         dish_id = f"ai_{hashlib.sha256(raw_key.encode('utf-8')).hexdigest()[:16]}"
         payload = {
-            "id": dish_id, 
-            "restaurant_id": restaurant["source_restaurant_id"], 
-            "restaurant_name": restaurant["name"], 
-            "source": "gemini_menu_agent", 
-            "source_url": result.source_url, 
-            "dish_name": item.dish_name, 
-            "category": item.category, 
-            "description": item.description, 
-            "price": item.price, 
-            "extracted_at": datetime.now(timezone.utc).isoformat()
+            "id": dish_id,
+            "restaurant_id": restaurant["source_restaurant_id"],
+            "restaurant_name": restaurant["name"],
+            "source": "gemini_menu_agent",
+            "source_url": result.source_url,
+            "dish_name": item.dish_name,
+            "category": item.category,
+            "description": item.description,
+            "price": item.price,
+            "extracted_at": datetime.now(timezone.utc).isoformat(),
         }
         producer.publish_event(
-    topic="raw_menu_items_events", 
-    key=payload["id"], 
-    payload=payload
-    )
+            topic="raw_menu_items_events",
+            key=payload["id"],
+            payload=payload,
+        )
     producer.flush()
-    return len(result.items)
+    return len(valid_items)
 
 def get_db_conn():
     http_path = os.environ["DATABRICKS_HTTP_PATH"]
