@@ -143,6 +143,7 @@ def register_playbook_rule (rule_type: str, rule_value: str, reason: str) -> str
 
 
 class MenuItem(BaseModel):
+    course_type: Literal["main", "appetizer", "dessert", "drink", "side"] = "main"
     dish_name: str
     category: str
     description: str | None = None
@@ -606,7 +607,7 @@ if __name__ == "__main__":
     producer = MenuKafkaProducer()
     load_playbook()
     print(f"Loaded playbook: {len(playbook['blocked_domains'])} blocked domains, {len(playbook['query_templates'])} query templates, {len(playbook['extraction_rules'])} extraction rules.")
-    restaurants = fetch_unscraped_restaurants(limit=5)
+    restaurants = fetch_unscraped_restaurants(limit=15)
     print(f"Found {len(restaurants)} unscraped restaurants.")
 
     had_failures = False
@@ -625,7 +626,7 @@ if __name__ == "__main__":
             had_failures = True
             print(f"Failed for {restaurant['name']}: {e}")
             log_extraction_attempt(restaurant["source_restaurant_id"], restaurant["name"], "ERROR", 0)
-        time.sleep(10)
+        time.sleep(4)
 
     if "--bakeoff" in sys.argv or had_failures:
         print("\n[Self-Training] Triggering multi-provider model bake-off...")

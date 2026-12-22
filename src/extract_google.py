@@ -129,6 +129,19 @@ class GooglePlacesExtractor:
         print(f"Google API usage: {count + 1}/{self.monthly_limit} calls for {current_month}")
 
     def choose_next_target_with_ai(self, cursor) -> NextSearchTarget:
+        forced_city = (os.getenv("TARGET_CITY") or "").strip()
+        if forced_city:
+            lat_env = os.getenv("TARGET_LAT")
+            lng_env = os.getenv("TARGET_LNG")
+            if lat_env and lng_env:
+                print(f"Using on-demand target city: {forced_city} ({lat_env}, {lng_env})")
+                return NextSearchTarget(
+                    city=forced_city,
+                    latitude=float(lat_env),
+                    longitude=float(lng_env),
+                    radius_meters=3500.0,
+                )
+
         cursor.execute("""
             SELECT city, ROUND(latitude, 3), ROUND(longitude, 3)
             FROM workspace.dbt_tcheung.google_search_history
@@ -145,13 +158,15 @@ class GooglePlacesExtractor:
         """)
         sample_addresses = [r[0] for r in cursor.fetchall()]
 
+        city_hint = f"Target specifically '{forced_city}'." if forced_city else (
+            "Pick ONE new city or dense dining neighborhood in the target region that has NOT been searched yet "
+            "(at least 5 km away from any already searched coordinates) with a high concentration of independent restaurants."
+        )
         prompt = (
             f"You are an autonomous restaurant data-discovery planner focusing on {self.region_focus}.\n"
             f"Already searched coordinates: {past_searches or ['None yet']}.\n"
             f"Sample restaurant addresses already in our database: {sample_addresses[:15]}.\n\n"
-            "Pick ONE new city or dense dining neighborhood in the target region that has NOT been searched yet "
-            "(at least 5 km away from any already searched coordinates) with a high concentration of independent restaurants. "
-            "Return accurate center latitude, longitude, and a 3000.0 meter radius."
+            f"{city_hint} Return accurate center latitude, longitude, and a 3500.0 meter radius."
         )
 
         from google.genai.errors import ServerError, ClientError
@@ -185,34 +200,55 @@ class GooglePlacesExtractor:
         print(f"AI selected next discovery target: {target.city} ({target.latitude}, {target.longitude})")
         return target
 
-    def fetch_nearby_restaurants(self, target: NextSearchTarget):
+    def fetch_nearby_restaurants(self, target: NextSearchTarget, cursor):
         url = "https://places.googleapis.com/v1/places:searchNearby"
         google_headers = {
             "Content-Type": "application/json",
             "X-Goog-Api-Key": self.api_key,
             "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location,places.types,places.primaryType,places.rating,places.photos,places.websiteUri",
         }
-        request_payload = {
-            "includedTypes": ["restaurant"],
-            "maxResultCount": 10,
-            "locationRestriction": {
-                "circle": {
-                    "center": {"latitude": target.latitude, "longitude": target.longitude},
-                    "radius": target.radius_meters,
-                }
-            },
-        }
-        response = requests.post(url, headers=google_headers, json=request_payload)
-        response.raise_for_status()
-        return response.json().get("places", [])
+        # 4 non-overlapping passes x 20 maxResultCount = up to 80 unique places per city
+        search_passes = [
+            {"includedTypes": ["restaurant"], "rankPreference": "POPULARITY"},
+            {"includedPrimaryTypes": ["mexican_restaurant", "chinese_restaurant", "thai_restaurant", "japanese_restaurant", "vietnamese_restaurant", "korean_restaurant"]},
+            {"includedPrimaryTypes": ["american_restaurant", "hamburger_restaurant", "pizza_restaurant", "italian_restaurant", "seafood_restaurant", "barbecue_restaurant"]},
+            {"includedPrimaryTypes": ["cafe", "breakfast_restaurant", "brunch_restaurant", "sandwich_shop", "fast_food_restaurant"]},
+        ]
+        seen_ids: set[str] = set()
+        all_places: list[dict] = []
+
+        for idx, pass_filter in enumerate(search_passes, start=1):
+            self.check_and_increment_quota(cursor)
+            request_payload = {
+                **pass_filter,
+                "maxResultCount": 20,
+                "locationRestriction": {
+                    "circle": {
+                        "center": {"latitude": target.latitude, "longitude": target.longitude},
+                        "radius": target.radius_meters,
+                    }
+                },
+            }
+            response = requests.post(url, headers=google_headers, json=request_payload, timeout=20)
+            response.raise_for_status()
+            batch = response.json().get("places", [])
+            added = 0
+            for place in batch:
+                pid = place.get("id")
+                if pid and pid not in seen_ids:
+                    seen_ids.add(pid)
+                    all_places.append(place)
+                    added += 1
+            print(f"  Pass {idx}/4 ({target.city}): +{added} unique places (total={len(all_places)})")
+
+        return all_places
 
     def run_autonomous_ingestion(self):
         with self._get_db_conn() as conn, conn.cursor() as cursor:
             self._ensure_tracking_tables(cursor)
             target = self.choose_next_target_with_ai(cursor)
-            self.check_and_increment_quota(cursor)
 
-            places = self.fetch_nearby_restaurants(target)
+            places = self.fetch_nearby_restaurants(target, cursor)
             for place in places:
                 place["source"] = "google"
                 place["search_city"] = target.city
@@ -223,8 +259,7 @@ class GooglePlacesExtractor:
                 "INSERT INTO workspace.dbt_tcheung.google_search_history VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP())",
                 [target.city, target.latitude, target.longitude, target.radius_meters, len(places)],
             )
-            print(f"Ingested {len(places)} restaurants for {target.city} and logged to google_search_history.")
-
+            print(f"Ingested {len(places)} unique restaurants for {target.city} and logged to google_search_history.")
 
 if __name__ == "__main__":
     extractor = GooglePlacesExtractor()
