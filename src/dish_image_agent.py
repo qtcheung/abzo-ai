@@ -49,6 +49,34 @@ def is_complete_menu_dish(dish_name: str, category: str = "") -> bool:
         return False
     return True
 
+try:
+    from abzo_menu_core import (
+        normalize_course_type,
+        is_complete_menu_dish,
+        normalize_dish_name,
+        sha256_dish_slug,
+    )
+    RUST_CORE_ENABLED = True
+except ImportError:
+    RUST_CORE_ENABLED = False
+
+    def normalize_course_type(raw_course: str = "", category: str = "") -> str:
+        name = re.sub(r"\s+", " ", (raw_course or "").strip().lower())
+        cat = re.sub(r"\s+", " ", (category or "").strip().lower())
+        if name.startswith(("side ", "order of ")) or cat in ("side", "sides"):
+            return "side"
+        if any(k in cat for k in ("drink", "beverage", "coffee", "tea", "juice", "soda", "smoothie", "boba")):
+            return "drink"
+        if any(k in cat for k in ("dessert", "sweet", "bakery", "pastry", "ice cream", "cake")):
+            return "dessert"
+        if any(k in cat for k in ("appetizer", "starter", "shareable", "small plate", "tapas")):
+            return "appetizer"
+        return "main"
+
+    def sha256_dish_slug(dish_name: str) -> str:
+        norm = normalize_dish_name(dish_name)
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
 IMAGES_TABLE = f"`{CATALOG}`.`{SCHEMA}`.`canonical_dish_images`"
 _S3_CLIENT = None
 _IMAGE_MODELS: list[str] | None = None
@@ -303,12 +331,21 @@ def generate_and_upload_dish_image(dish_name: str, category: str = "", descripti
     desc_clean = (description or "").strip()
     desc_part = f" ({desc_clean})" if desc_clean and desc_clean.lower() != "null" else ""
 
-    prompt = (
-        f"Close-up overhead or 45-degree food photography of a single serving of {dish_name}{desc_part} "
-        f"({category or 'entree'}) plated on a clean ceramic dish on a simple wooden or marble table. "
-        "Focus tightly on the food itself with natural warm lighting and shallow depth of field. "
-        "Strictly NO restaurant buildings, storefronts, landmarks, signs, posters, menus, people, hands, text, or watermarks."
-    )
+    course = normalize_course_type("", category)
+    if course == "drink":
+        prompt = (
+            f"Close-up 45-degree beverage photography of a single {dish_name}{desc_part} "
+            "served in an appropriate clear glass, ceramic mug, or chilled cup on a wooden cafe table. "
+            "Natural warm lighting, shallow depth of field, condensation or crema detail. "
+            "Strictly NO plates of food, restaurant buildings, storefronts, signs, menus, people, hands, text, or watermarks."
+        )
+    else:
+        prompt = (
+            f"Close-up overhead or 45-degree food photography of a single serving of {dish_name}{desc_part} "
+            f"({category or 'entree'}) plated on a clean ceramic dish on a simple wooden or marble table. "
+            "Focus tightly on the food itself with natural warm lighting and shallow depth of field. "
+            "Strictly NO restaurant buildings, storefronts, landmarks, signs, posters, menus, people, hands, text, or watermarks."
+        )
 
     s3 = get_s3_client()
     s3_host = ".".join([bucket, "s3", region, "amazonaws", "com"])
@@ -446,7 +483,11 @@ def populate_canonical_dish_images(limit: int = 50) -> int:
                 WHEN NOT MATCHED THEN INSERT (normalized_dish_name, sample_dish_name, image_url, image_source, updated_at)
                     VALUES (src.normalized_dish_name, src.sample_dish_name, src.image_url, src.image_source, current_timestamp())
             """
-            for norm_name, sample_dish, category, description, source_url, restaurant_name in rows:
+            prioritized_rows = sorted(
+                rows,
+                key=lambda r: 0 if normalize_course_type("", r[2] or "") == "main" else 1,
+            )
+            for norm_name, sample_dish, category, description, source_url, restaurant_name in prioritized_rows:
                 if not is_complete_menu_dish(sample_dish, category or ""):
                     continue
                 img_url, img_src = resolve_dish_image(
@@ -473,15 +514,18 @@ def _load_runtime_secrets(scope: str = "menu-pipeline") -> None:
 
         w = WorkspaceClient()
         for key in (
-            "DATABRICKS_SERVER_HOSTNAME",
-            "DATABRICKS_HTTP_PATH",
-            "DATABRICKS_TOKEN",
-            "GEMINI_API_KEY",
-            "GOOGLE_PLACES_API_KEY",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_DEFAULT_REGION",
-            "S3_BUCKET_NAME",
+         "DATABRICKS_SERVER_HOSTNAME",
+         "DATABRICKS_HTTP_PATH",
+         "DATABRICKS_TOKEN",
+         "CLOUDFLARE_ACCOUNT_ID",
+         "CLOUDFLARE_API_TOKEN",
+         "GEMINI_API_KEY",
+         "GOOGLE_PLACES_API_KEY",
+         "AWS_ACCESS_KEY_ID",
+         "AWS_SECRET_ACCESS_KEY",
+         "AWS_DEFAULT_REGION",
+         "S3_BUCKET_NAME",
+         "OPENAI_API_KEY",
         ):
             if not os.getenv(key):
                 try:
