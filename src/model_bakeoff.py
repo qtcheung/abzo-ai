@@ -244,7 +244,19 @@ def run_bakeoff(limit: int = 5, max_models: int = 8) -> None:
     from menu_agent import get_db_conn
 
     run_id = str(uuid.uuid4())
-    with get_db_conn() as conn:
+    conn_ctx = None
+    for attempt in range(2):
+        try:
+            conn_ctx = get_db_conn()
+        except Exception as exc:
+            if attempt == 0 and "cannot create the resource" in str(exc).lower():
+                print(f"Databricks SQL Warehouse waking up; retrying in 15s...")
+                time.sleep(15)
+                continue
+            print(f"ACTION REQUIRED: Start up Databricks workspace/SQL Warehouse ({exc})")
+            raise
+
+    with conn_ctx as conn:
         with conn.cursor() as cursor:
             sync_model_registry(cursor)
             ensure_bakeoff_table(cursor)
