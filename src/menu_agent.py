@@ -38,6 +38,13 @@ SECRET_KEYS = [
 
 def load_runtime_secrets(scope: str = "menu-pipeline"):
     load_dotenv()
+    for arg in sys.argv[1:]:
+        if arg.startswith("--target-city=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_CITY"] = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--target-lat=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_LAT"] = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--target-lng=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_LNG"] = arg.split("=", 1)[1].strip()
     if os.getenv("DATABRICKS_RUNTIME_VERSION"):
         os.environ.setdefault("STORAGE_MODE", "s3")
         from databricks.sdk import WorkspaceClient
@@ -523,7 +530,8 @@ def get_db_conn():
     )
 
 
-def fetch_unscraped_restaurants(limit: int = 10) -> list[dict]:
+def fetch_unscraped_restaurants(limit: int = 15) -> list[dict]:
+    forced_city = (os.getenv("TARGET_CITY") or "").split(",")[0].strip().lower()
     with get_db_conn() as conn:
         with conn.cursor() as cursor:
             query = f"""WITH distinct_restaurants AS (
@@ -532,7 +540,8 @@ def fetch_unscraped_restaurants(limit: int = 10) -> list[dict]:
                         COALESCE(raw_payload:displayName:text::STRING, raw_payload:name::STRING) AS name,
                         COALESCE(raw_payload:formattedAddress::STRING, raw_payload:location:formatted_address::STRING, raw_payload:address::STRING) AS address,
                         COALESCE(raw_payload:primaryTypeDisplayName:text::STRING, raw_payload:primaryType::STRING, raw_payload:cuisine::STRING) AS cuisine,
-                        COALESCE(raw_payload:websiteUri::STRING, raw_payload:website::STRING) AS website
+                        COALESCE(raw_payload:websiteUri::STRING, raw_payload:website::STRING) AS website,
+                        LOWER(COALESCE(raw_payload:search_city::STRING, '')) AS search_city
                     FROM workspace.dbt_tcheung.bronze_restaurants
                     WHERE COALESCE(raw_payload:id::STRING, raw_payload:source_restaurant_id::STRING) IS NOT NULL
                     QUALIFY ROW_NUMBER() OVER (
@@ -540,17 +549,23 @@ def fetch_unscraped_restaurants(limit: int = 10) -> list[dict]:
                         ORDER BY ingested_at DESC
                     ) = 1
                 )
-                SELECT r.*
+                SELECT r.source_restaurant_id, r.name, r.address, r.cuisine, r.website
                 FROM distinct_restaurants r
                 LEFT ANTI JOIN workspace.dbt_tcheung.bronze_menu_items m
                     ON r.source_restaurant_id = m.raw_payload:restaurant_id::STRING
                 LEFT ANTI JOIN workspace.dbt_tcheung.menu_extraction_log l
                     ON r.source_restaurant_id = l.source_restaurant_id
                     AND l.status IN ('SUCCESS', 'NO_MENU')
-                ORDER BY r.source_restaurant_id
+                ORDER BY
+                    CASE
+                        WHEN ? != '' AND (LOWER(COALESCE(r.address, '')) LIKE CONCAT('%', ?, '%') OR r.search_city LIKE CONCAT('%', ?, '%')) THEN 0
+                        ELSE 1
+                    END,
+                    CASE WHEN r.website IS NOT NULL AND TRIM(r.website) != '' THEN 0 ELSE 1 END,
+                    r.source_restaurant_id
                 LIMIT {limit}
                 """
-            cursor.execute(query)
+            cursor.execute(query, (forced_city, forced_city, forced_city))
             rows = cursor.fetchall()
             cols = [desc[0] for desc in cursor.description]
             return [dict(zip(cols, row)) for row in rows]
