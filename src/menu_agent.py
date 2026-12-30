@@ -534,7 +534,7 @@ def fetch_unscraped_restaurants(limit: int = 15) -> list[dict]:
     forced_city = (os.getenv("TARGET_CITY") or "").split(",")[0].strip().lower()
     with get_db_conn() as conn:
         with conn.cursor() as cursor:
-            query = f"""WITH distinct_restaurants AS (
+            query = """WITH distinct_restaurants AS (
                     SELECT
                         COALESCE(raw_payload:id::STRING, raw_payload:source_restaurant_id::STRING) AS source_restaurant_id,
                         COALESCE(raw_payload:displayName:text::STRING, raw_payload:name::STRING) AS name,
@@ -563,9 +563,9 @@ def fetch_unscraped_restaurants(limit: int = 15) -> list[dict]:
                     END,
                     CASE WHEN r.website IS NOT NULL AND TRIM(r.website) != '' THEN 0 ELSE 1 END,
                     r.source_restaurant_id
-                LIMIT {limit}
+                LIMIT ?
                 """
-            cursor.execute(query, (forced_city, forced_city, forced_city))
+            cursor.execute(query, (forced_city, forced_city, forced_city, int(limit)))
             rows = cursor.fetchall()
             cols = [desc[0] for desc in cursor.description]
             return [dict(zip(cols, row)) for row in rows]
