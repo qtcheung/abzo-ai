@@ -1,7 +1,7 @@
 """
 External source - Google (100% Autonomous Gemini Location Discovery)
 """
-import os
+import os, sys
 import requests
 from datetime import datetime, timezone
 from dotenv import load_dotenv
@@ -27,6 +27,13 @@ SECRET_KEYS = [
 
 def load_runtime_secrets(scope: str = "menu-pipeline"):
     load_dotenv()
+    for arg in sys.argv[1:]:
+        if arg.startswith("--target-city=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_CITY"] = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--target-lat=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_LAT"] = arg.split("=", 1)[1].strip()
+        elif arg.startswith("--target-lng=") and arg.split("=", 1)[1].strip():
+            os.environ["TARGET_LNG"] = arg.split("=", 1)[1].strip()
     try:
         from pyspark.dbutils import DBUtils
         from pyspark.sql import SparkSession

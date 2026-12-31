@@ -42,6 +42,13 @@ resources:
     menu_autonomous_pipeline:
       name: menu_autonomous_pipeline
       max_concurrent_runs: 1
+      parameters:
+        - name: TARGET_CITY
+          default: ""
+        - name: TARGET_LAT
+          default: ""
+        - name: TARGET_LNG
+          default: ""
       schedule:
         quartz_cron_expression: "0 0 */6 * * ?"
         timezone_id: "America/Los_Angeles"
@@ -51,6 +58,10 @@ resources:
         - task_key: extract_restaurants_ai
           spark_python_task:
             python_file: src/extract_google.py
+            parameters:
+              - "--target-city={{job.parameters.TARGET_CITY}}"
+              - "--target-lat={{job.parameters.TARGET_LAT}}"
+              - "--target-lng={{job.parameters.TARGET_LNG}}"
           environment_key: agent_env
 
         - task_key: load_bronze_restaurants
@@ -65,6 +76,8 @@ resources:
             - task_key: load_bronze_restaurants
           spark_python_task:
             python_file: src/menu_agent.py
+            parameters:
+              - "--target-city={{job.parameters.TARGET_CITY}}"
           environment_key: agent_env
 
         - task_key: load_bronze_menus
